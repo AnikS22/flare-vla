@@ -19,6 +19,7 @@ Thumbs.db
 # Large files (sync via HPC, not git)
 hpc_mirror/checkpoints/*/best_model.pt
 hpc_mirror/checkpoints/*/best_model_*.pt
+hpc_mirror/checkpoints/*/latest.pt
 hpc_mirror/checkpoints/*/training_curves.json
 research_data/
 *.pkl

@@ -10,4 +10,10 @@ open-pi-zero/
 openpi/
 openvla/
 openvla-oft/
-docs/
+
+# Local agent/editor files and build artifacts
+CLAUDE.md
+claude.md
+.claude/
+*.zip
+mist-vla/archive/

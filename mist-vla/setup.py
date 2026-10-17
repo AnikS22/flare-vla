@@ -4,19 +4,13 @@ with open("../README.md", "r", encoding="utf-8") as fh:
     long_description = fh.read()
 
 setup(
-    name="mist-vla",
+    name="flare-vla",
     version="0.1.0",
-    description="Mechanistic Interpretability for Safer Targeted Steering in Vision-Language-Action Models",
+    description="FLARE: failure-risk probes on frozen robot policy hidden states",
     long_description=long_description,
     long_description_content_type="text/markdown",
-    author="MIST-VLA Contributors",
-    author_email="your.email@example.com",
-    url="https://github.com/yourusername/MIST-VLA",
-    project_urls={
-        "Bug Tracker": "https://github.com/yourusername/MIST-VLA/issues",
-        "Documentation": "https://github.com/yourusername/MIST-VLA/tree/master/docs",
-        "Source Code": "https://github.com/yourusername/MIST-VLA",
-    },
+    author="Anik Sahai",
+    url="https://github.com/AnikS22/flare-vla",
     packages=find_packages(where="src"),
     package_dir={"": "src"},
     classifiers=[

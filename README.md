@@ -1,216 +1,177 @@
-<div align="center">
+# FLARE: Failure-Latent Activation Risk Estimation in Robot Policies
 
-# 🛡️ MIST-VLA
+A small MLP reading the hidden states of a frozen robot policy predicts task failure at AUC 0.83 (OpenVLA-7B) and 0.89 (ACT) on LIBERO-Spatial, and costs under 1 ms per control step.
 
-### **M**echanistic **I**nterpretability for **S**afer **T**argeted Steering in **V**ision-**L**anguage-**A**ction Models
+Status: unpublished manuscript (not accepted). It was submitted to IEEE ICTAI 2026 and rejected; an earlier draft was formatted for CoRL 2026 under the name PULSE. This repository was formerly called MIST-VLA.
 
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
+Authors: Anik Sahai, Minghan Wei, Mehrdad Nojoumian, William Hahn (Florida Atlantic University).
 
-*Per-dimension collision forecasting and targeted activation steering for safer Vision-Language-Action models on LIBERO*
+![Successful and failed SO-101 rollouts](media/so101_rollouts.png)
 
-[Key Features](#-key-features) •
-[Installation](#-installation) •
-[Quick Start](#-quick-start) •
-[Documentation](#-project-structure) •
-[Citation](#-citation)
+*SmolVLA on an SO-101 arm, task "pick up the red block and put it in the black square". Top: success. Bottom: failure. Overhead and wrist cameras.*
 
-</div>
+## Why this matters for safety
 
----
+Robot policies built on large pretrained models fail in ways that are hard to predict ahead of time, and in deployment nobody watches every step. A runtime monitor that flags a likely failure before it happens would give a person or a fallback controller time to step in. If that monitor reads the policy's own activations, it costs almost nothing, because the forward pass already computes them. This project tests how much failure information a cheap probe can recover from those activations, and whether the signal can also be used to correct the policy.
 
-## 📋 Overview
+## Method
 
-MIST-VLA is a research framework for improving the safety and reliability of Vision-Language-Action (VLA) models through mechanistic interpretability and targeted activation steering. This project focuses on:
+![FLARE pipeline](media/method_overview.png)
 
-- **Collision Forecasting**: Per-dimension risk prediction for robotic manipulation tasks
-- **Activation Steering**: Targeted interventions to mitigate unsafe behaviors
-- **Failure Analysis**: SAFE-style labeling and comprehensive failure characterization
-- **Empirical Evaluation**: Rigorous testing on LIBERO benchmark tasks
+A forward hook copies one hidden-state vector per step from the frozen policy: the last-token state for OpenVLA-7B (4096-d), the CVAE encoder output for ACT (256-d), and the action-expert layer norm for SmolVLA (720-d). The probe is LayerNorm, then 256 → 128 → 64 with GELU, LayerNorm and dropout 0.3, then three linear heads: a failure logit, time-to-failure, and a 3-d end-effector correction. It has 1.1M parameters on OpenVLA and 108K on ACT, and the same hyperparameters are used for both. Labels come from LIBERO's success predicate. The split is trajectory-disjoint (75/15/10, seed 42).
 
-## ✨ Key Features
+At deployment the correction is smoothed, clamped to a few millimetres, and applied only when the failure probability and the correction magnitude both pass a threshold. We compare that single-query controller against "K-sample search", which scores K=16 perturbed copies of the hidden state with the same failure head. This is a feature-space search on the probe, not trajectory-space MPPI.
 
-- 🎯 **Per-Dimension Risk Prediction**: Train predictors for fine-grained collision forecasting
-- 🔄 **Data Collection Pipeline**: Automated rollout collection with internal signal logging
-- 🧠 **Activation Steering**: Extract and apply steering vectors for targeted safety interventions
-- 📊 **Comprehensive Evaluation**: Success rate, collision metrics, and recovery rate analysis
-- 🔧 **Modular Design**: Clean interfaces for model wrappers, data collection, and evaluation
-- 🚀 **Production Ready**: Supports both local development and HPC cluster deployments
+## Results
 
-## 🗂️ Project Structure
+### Failure detection (simulation, LIBERO-Spatial, trajectory-disjoint test set)
+
+| | OpenVLA-7B OFT (4096-d) | ACT (256-d) |
+|---|---|---|
+| Linear probe (L2 logistic regression), AUC | 0.785 | 0.788 |
+| FLARE MLP, AUC | 0.832 | 0.889 |
+| Gain over linear probe | +0.047 | +0.101 |
+| Accuracy / F1 at p ≥ 0.5 | 0.773 / 0.881 | 0.793 / 0.821 |
+| Training pool (success / failure trajectories) | 200 / 374 | 499 / 500 |
+
+The MLP AUCs match `mist-vla/hpc_mirror/checkpoints/eef_correction_mlp/results.json` (0.8317) and `eef_correction_mlp_act_honest/results.json` (0.8895). For reference, SAFE (Gu et al., 2025) reports about 0.79 with linear probes on VLA hidden states, measured on a different setup.
+
+![Detection AUC and F1](media/detection_auc.png)
+
+### Controller latency and task success (simulation, pooled over OpenVLA and ACT)
+
+| Controller | Success % [95% Wilson CI] | Episodes | Per-step apply time |
+|---|---|---|---|
+| Vanilla policy | 52.05 [51.1, 53.0] | 10,000 | n/a |
+| K-sample search, K=16 | 52.12 [51.1, 53.1] | 10,000 | 5.5 ms |
+| Single-step gating (FLARE) | 51.74 [50.8, 52.7] | 10,000 | 0.9 ms |
+| Random correction direction, same gate ("latent jiggle") | 52.90 [51.9, 53.9] | 9,720 | n/a |
+
+Single-step gating and K=16 search are statistically equivalent on success (TOST at ±2 pp, p = 0.011), and gating is 6.1x faster per step. None of the controllers improves on the vanilla policy, so the gain is in inference cost only.
+
+![Per-step latency](media/latency.png)
+
+### Steering did not work
+
+The correction head was meant to push the arm away from failure. In our experiments it did not:
+
+- With the learned correction direction swapped for a random unit vector of the same size, success was 52.90% against 51.74% for the learned direction (difference -1.16 pp, z-test p = 0.10, TOST equivalence at ±2 pp fails with p = 0.119).
+- Ungated Gaussian action noise (σ = 0.05, no probe at all) reached 53.98% on the OpenVLA sub-pool (n = 5,080), numerically higher than any probe-based controller.
+- On the real SO-101 arm (50 episodes per condition), task success was 62% for vanilla SmolVLA, 68% for K-sample search and 56% for FLARE gating. None of the pairwise differences is significant (p ≥ 0.22), and at this sample size the study can only resolve differences of about 27 pp. The sim-tuned threshold fired on 68.1% of hardware steps against about 40% in simulation.
+
+Our best explanations are that the correction labels (time-matched differences between successful and failed trajectories) do not describe recoverable actions, and that a 3 mm clamp is small next to the 7 to 9 cm errors being corrected. We did not run the experiments that would tell these apart.
+
+### Hardware detection (SO-101, SmolVLA)
+
+The probe recipe was retrained from scratch on 50 vanilla hardware episodes (31 success, 19 failure); no weights were transferred from simulation. The full-pool episode AUC of 0.981 is mostly an episode-length artifact: failures run to the 30 s timeout, and duration alone separates the classes at AUC 0.993. Reading only the first action chunk under leave-one-episode-out cross-validation, which removes the duration signal, the probe reaches AUC 0.73, while a non-learned Mahalanobis OOD detector on the same features scores 0.54. The probe adds 0.178 ms per step on an RTX 6000 Ada; K=16 search would need 16 SmolVLA forward passes, about 3,057 ms per step, so it cannot run in a 10 Hz loop.
+
+## Limitations
+
+- All simulation results are on one benchmark (LIBERO-Spatial, 10 tasks). The hardware study has one task, one fixed block position and 50 episodes per condition.
+- The time-to-failure head mostly tracks elapsed time: LIBERO failures run to the fixed 300-step limit, and a raw step-index regressor matches it. We report it as a diagnostic only. The paper did not run a matching step-index baseline for the simulation failure head.
+- Probes do not transfer across policies. A linear probe trained on ACT scores AUC 0.27 on OpenVLA, and 0.42 the other way round. A single OpenVLA probe trained on all LIBERO suites pooled scored 0.37 test AUC (`hpc_mirror/checkpoints/eef_correction_mlp_allsuites/results.json`) and is not part of the paper.
+- Raw OpenVLA probabilities are overconfident (ECE 0.22). Platt scaling on the logits takes test-fold ECE from 0.16 to 0.07.
+- We compared against a linear probe and a Mahalanobis detector, not against SAFE, FIPER or FAIL-Detect run on our rollouts.
+
+## Repository layout
 
 ```
-SalusV5/
-├── mist-vla/                  # Main project
-│   ├── src/                   # Python library
-│   ├── scripts/               # Runnable scripts & HPC SLURM jobs
-│   ├── configs/               # Experiment configs
-│   ├── research_data/         # Data, checkpoints, results
-│   └── archive/               # Old iterations
-├── docs/                      # All documentation + project index
-├── LIBERO/                    # [external] Benchmark env
-├── openvla/ & openvla-oft/    # [external] OpenVLA models
-└── ...                        # Other external deps (gitignored)
+media/                         README figures
+mist-vla/
+  scripts/
+    collect_failure_data_oft_eval.py   OpenVLA-OFT LIBERO rollouts with hidden-state logging
+    collect_baseline_data.py           ACT / Diffusion Policy rollouts with hidden-state logging
+    train_eef_correction_mlp.py        probe training; writes results.json with test AUCs
+    eval_tuning.py                     OpenVLA closed-loop controllers (vanilla, K-sample, gating, jiggle, noise)
+    eval_act_steering.py               ACT closed-loop controllers
+    platt_calibrate_failure_head.py    post-hoc calibration
+    so101/                             SO-101 + SmolVLA pipeline (record, fine-tune, collect, train probe)
+    hpc/                               SLURM jobs used for the paper runs
+    (yahboom_*, arm_server_*, jetson_*: robot bring-up scripts, not used in the paper)
+  src/                         hooks, policy wrappers, evaluation helpers
+  hpc_mirror/                  results.json files and eval outputs synced from the cluster
+  research_data/               small result JSONs and data indexes (rollout pickles are not in git)
+  paper/                       LaTeX (CoRL-format PULSE draft), tables, figures, frozen eval JSONs,
+                               stats scripts, REPRO.md, CLAIM_EVIDENCE_MAP.md
 ```
 
-> **Full inventory:** See [`docs/README.md`](docs/README.md) for the complete
-> project index with every script, dataset, and checkpoint catalogued.
+## Install
 
-## 🚀 Installation
+Python 3.10, one CUDA GPU for rollouts and training (paper runs used A100 40 GB).
 
-### Prerequisites
-
-- Python 3.8 or higher
-- CUDA-capable GPU (recommended for training and large-scale rollouts)
-- LIBERO environment properly configured
-
-### Setup
-
-1. **Clone the repository**
 ```bash
-git clone https://github.com/yourusername/MIST-VLA.git
-cd MIST-VLA
-```
-
-2. **Install dependencies**
-```bash
-cd mist-vla
+git clone https://github.com/AnikS22/flare-vla.git
+cd flare-vla/mist-vla
 pip install -r requirements.txt
-pip install -e .
+
+# external dependencies are cloned next to the repo and are gitignored
+git clone https://github.com/Lifelong-Robot-Learning/LIBERO.git ../LIBERO && pip install -e ../LIBERO
+git clone https://github.com/moojink/openvla-oft.git ../openvla-oft && pip install -e ../openvla-oft
 ```
 
-3. **Configure LIBERO**
-Ensure LIBERO config exists at `~/.libero/config.yaml` with valid paths.
+The SO-101 track needs LeRobot 0.4.2; see `mist-vla/scripts/so101/README.md`.
 
-4. **Set up Python path**
+## Reproducing the numbers
+
+Pooled success, CIs and statistical tests (CPU only, from the committed eval JSONs in `mist-vla/paper/data/`):
+
 ```bash
-export PYTHONPATH=$PWD:../openvla-oft:$PYTHONPATH
+cd mist-vla/paper/scripts
+python3 run_stat_tests.py     # writes STAT_TESTS_REPORT.md and tab_stat_tests.tex
+python3 generate_tables.py    # writes tab_final_pooled_results.tex (52.05 / 52.12 / 51.74 / 52.90, 6.15x)
 ```
 
-## 🎬 Quick Start
-
-### Collect Failure Data
+Probe AUC (needs rollouts, which are not in the repo). From `mist-vla/`:
 
 ```bash
-cd mist-vla
+# 1. OpenVLA-OFT rollouts with hidden states
 python scripts/collect_failure_data_oft_eval.py \
-  --env libero_spatial \
-  --model-name moojink/openvla-7b-oft-finetuned-libero-spatial \
-  --n_success 10 \
-  --n_failure 10 \
-  --max-attempts-per-task 5 \
-  --camera-res 256 \
-  --save_dir data/rollouts_oft_eval \
-  --seed 0
+    --env libero_spatial \
+    --model-name moojink/openvla-7b-oft-finetuned-libero-spatial \
+    --n_success 20 --n_failure 40 --max-attempts-per-task 20 \
+    --save_dir research_data/rollouts/openvla_spatial_seed0 --seed 0
+
+# 2. Train the probe; test AUC is test_results.fail_auc in checkpoints/eef_correction_mlp/results.json
+python scripts/train_eef_correction_mlp.py \
+    --success-data research_data/rollouts/openvla_spatial_seed0/success_rollouts.pkl \
+    --failure-data research_data/rollouts/openvla_spatial_seed0/failure_rollouts.pkl \
+    --epochs 80 --lr 5e-4 --batch-size 256 \
+    --input-noise 0.01 --corr-mag-penalty 0.1 --seed 42 \
+    --save-dir checkpoints/eef_correction_mlp
+
+# ACT: collect with scripts/hpc/collect_act_data.slurm, then train with --subsample-chunks
+python scripts/train_eef_correction_mlp.py \
+    --success-data data/multi_model/act_spatial/success_rollouts.pkl \
+    --failure-data data/multi_model/act_spatial/failure_rollouts.pkl \
+    --epochs 80 --lr 5e-4 --batch-size 256 \
+    --input-noise 0.01 --corr-mag-penalty 0.1 --subsample-chunks --seed 42 \
+    --save-dir checkpoints/eef_correction_mlp_act_honest
 ```
 
-### Train Risk Predictor
+`--subsample-chunks` keeps one feature vector per 8-step ACT action chunk, so repeated features do not inflate the ACT metrics. The paper's OpenVLA pool is the 200 success / 374 failure set indexed in `research_data/DATA_INDEX.csv`; the collection caps per task were not recorded, so the counts above are the script defaults. The saved `results.json` files also do not record which rollout files they were trained on.
 
-```bash
-python scripts/train_risk_predictor.py \
-  --data_dir data/rollouts_oft_eval \
-  --output_dir experiments/risk_predictor \
-  --epochs 50
-```
+The closed-loop sweeps were run with `scripts/hpc/eval_paper_table.slurm` (OpenVLA, `eval_tuning.py`) and `scripts/hpc/eval_act_steering.slurm` (ACT, `eval_act_steering.py`), launched over the hyperparameter grid by `scripts/hpc/submit_shared_steering_sweep.py`. The SLURM files contain absolute paths from our cluster and need editing before use.
 
-### Extract Steering Vectors
+## Data and checkpoints
 
-```bash
-python scripts/extract_steering_vectors.py \
-  --data_dir data/rollouts_oft_eval \
-  --model_name moojink/openvla-7b-oft-finetuned-libero-spatial \
-  --output_dir data/steering_vectors
-```
+Rollout pickles (hidden states per step) and probe weights are too large for git and are not public. The repo keeps the training `results.json` for every probe and the per-run evaluation JSONs used in the paper tables. The hardware analysis scripts for the duration-controlled and Mahalanobis comparisons are not yet in this repository.
 
-### Run Evaluation
-
-```bash
-python scripts/run_evaluation.py \
-  --env libero_spatial \
-  --model_name moojink/openvla-7b-oft-finetuned-libero-spatial \
-  --steering_vectors data/steering_vectors \
-  --n_episodes 100
-```
-
-## 📖 Documentation
-
-Comprehensive documentation is available in the [`docs/`](docs/) directory:
-
-- [**Project Index**](docs/README.md) - Master inventory of all scripts, data, models
-- [**Comprehensive Report**](docs/COMPREHENSIVE_PROJECT_REPORT.md) - Full research report
-- [Getting Started Guide](docs/GETTING_STARTED.md) - Installation and setup
-- [Architecture Overview](docs/ARCHITECTURE.md) - System design
-- [API Reference](docs/API.md) - API documentation
-- [FAQ](docs/FAQ.md) - Common questions
-- [Dependencies](docs/DEPENDENCIES.md) - External dependencies
-- [Changelog](docs/CHANGELOG.md) - Version history
-
-## 📚 Key Scripts
-
-| Script | Description |
-|--------|-------------|
-| `train_eef_correction_mlp.py` | Train 3-head safety MLP (fail / time-to-fail / correction) |
-| `eval_tuning.py` | OpenVLA 4-mode ablation eval (vanilla / noise / EMA / steering) |
-| `eval_act_steering.py` | ACT steering eval (vanilla vs. latent steering) |
-| `collect_baseline_data.py` | Collect DP/ACT rollout data in SafeVLA format |
-| `collect_octo_data.py` | Collect Octo-Base rollout data |
-| `collect_failure_data_oft_eval.py` | Collect OpenVLA-OFT rollout data |
-
-> See [`docs/README.md`](docs/README.md) for the full script reference table.
-
-## ⚙️ Configuration
-
-Key configuration options can be found in `mist-vla/configs/`. Customize:
-- Model parameters
-- Data collection settings
-- Training hyperparameters
-- Evaluation metrics
-
-## 🔬 Research
-
-This project explores mechanistic interpretability techniques applied to VLA models to improve safety in robotic manipulation. Key research directions include:
-
-- Understanding failure modes in VLA models
-- Developing targeted interventions without full model retraining
-- Scaling interpretability techniques to large vision-language-action models
-
-## 📝 Notes
-
-- LIBERO requires a config file at `~/.libero/config.yaml` with valid asset and dataset paths
-- For OpenVLA-OFT integration, ensure `openvla-oft` is on your `PYTHONPATH`
-- GPU acceleration is strongly recommended for large-scale rollouts and training
-- All experiments are reproducible with fixed random seeds
-
-## 🤝 Contributing
-
-Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 📖 Citation
-
-If you use this code in your research, please cite:
+## Citation
 
 ```bibtex
-@software{mist-vla2025,
-  title={MIST-VLA: Mechanistic Interpretability for Safer Targeted Steering in Vision-Language-Action Models},
-  author={Your Name},
-  year={2025},
-  url={https://github.com/yourusername/MIST-VLA}
+@misc{sahai2026flare,
+  title  = {{FLARE}: Failure-Latent Activation Risk Estimation in Robot Policies},
+  author = {Sahai, Anik and Wei, Minghan and Nojoumian, Mehrdad and Hahn, William},
+  year   = {2026},
+  note   = {Unpublished manuscript},
+  howpublished = {\url{https://github.com/AnikS22/flare-vla}}
 }
 ```
 
-## 🙏 Acknowledgments
+## Acknowledgments
 
-- [LIBERO](https://libero-project.github.io/) - Benchmark environment
-- [OpenVLA](https://openvla.github.io/) - Vision-Language-Action model
-- FailSafe - Baseline safety methods
+This work was done at Florida Atlantic University. Simulation experiments used about 2,000 A100 GPU-hours on a university HPC cluster. It builds on LIBERO, OpenVLA-OFT, ACT, SmolVLA and LeRobot.
 
----
+## License
 
-<div align="center">
-Made with ❤️ for safer robotics
-</div>
+MIT, see [LICENSE](LICENSE).
