@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FLARE: saved results explorer</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f6f6f4; --surface-1: #ffffff; --border: #dcdcd8;
+  --text-primary: #191919; --text-secondary: #666666; --grid: #ececea;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #6a4ce2;
+  --fail: #ec4647; --ok: #008a17; --gate: rgba(244,114,48,.22);
+}
+@media (prefers-color-scheme: dark) {
+  .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919; --border: #333333;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #2a2a2a;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #9887ef;
+    --fail: #eb6263; --ok: #0aac23; --gate: rgba(231,102,36,.28);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh; padding: 28px 20px 60px; }
+main { max-width: 1120px; margin: 0 auto; }
+h1 { font-size: 26px; margin: 0 0 6px; }
+h2 { font-size: 18px; margin: 0 0 4px; }
+p { margin: 6px 0; }
+.muted { color: var(--text-secondary); font-size: 13.5px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; margin: 18px 0; }
+.controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 10px 0; }
+label { font-size: 13.5px; color: var(--text-secondary); }
+select, button { font: inherit; font-size: 14px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+button { cursor: pointer; }
+input[type=range] { vertical-align: middle; }
+svg { display: block; width: 100%; height: auto; }
+svg text { fill: var(--text-secondary); font-size: 12px; }
+.readout { font-variant-numeric: tabular-nums; font-size: 14px; display: flex; gap: 18px; flex-wrap: wrap; margin-top: 6px; }
+.readout b { color: var(--text-primary); }
+table { border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; width: 100%; }
+th, td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--grid); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-secondary); font-weight: 600; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--text-secondary); }
+.sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 5px; }
+.note { border-left: 3px solid var(--border); padding: 2px 0 2px 12px; margin-top: 10px; }
+.tip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,.15); display: none; z-index: 5; }
+a { color: var(--series-1); }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<main>
+  <h1>FLARE: saved results explorer</h1>
+  <p>FLARE trains a small MLP probe on one hidden-state vector per control step from a frozen robot policy
+     (OpenVLA-7B OFT, ACT) and outputs a per-step failure probability. This page shows only data saved in the
+     <a href="https://github.com/AnikS22/flare-vla">repository</a>, exported by <code>scripts/export_demo_data.py</code>.
+     Nothing on it is simulated. The paper was not accepted.</p>
+  <p class="muted" id="auc-line"></p>
+
+  <section class="card" id="trace-card">
+    <h2>1. Per-step failure score on saved rollouts</h2>
+    <p class="muted">These are the only per-step probe traces stored in the repo. All three are failed episodes, and no
+      camera frames were saved with them. The score sits at about 1.0 from the first step, which matches the
+      overconfidence the paper reports for the raw OpenVLA head (ECE <span id="ece-ov"></span>); these traces do not show an early-warning ramp.</p>
+    <div class="controls">
+      <label>Episode <select id="ep-select"></select></label>
+      <label>Threshold <input id="thr" type="range" min="0" max="1" step="0.01" value="0.5"> <span id="thr-val"></span></label>
+    </div>
+    <svg id="trace-svg" viewBox="0 0 1060 300" role="img" aria-label="Failure probability per step"></svg>
+    <div class="controls">
+      <button id="play">Play</button>
+      <input id="scrub" type="range" min="0" max="1" value="0" style="flex:1; min-width:240px" aria-label="Step">
+    </div>
+    <div class="readout" id="trace-readout"></div>
+    <div class="legend">
+      <span><span class="sw" style="background:var(--series-1)"></span>failure probability</span>
+      <span><span class="sw" style="background:var(--gate)"></span>steps where the recorded gate fired</span>
+      <span><span class="sw" style="background:var(--text-secondary)"></span>threshold</span>
+    </div>
+    <p class="muted" id="trace-src"></p>
+  </section>
+
+  <section class="card">
+    <h2>2. Episode-level mean score vs outcome (10 episodes)</h2>
+    <p class="muted">One closed-loop run with the gating controller logged each episode's mean failure probability
+      (one episode per LIBERO-Spatial task). Move the threshold to see how an episode-level alarm would sort these
+      10 episodes. Ten episodes is far too few to estimate accuracy; this is a look at the saved data, not a result.</p>
+    <div class="controls">
+      <label>Alarm if mean score &ge; <input id="ethr" type="range" min="0" max="1" step="0.01" value="0.5"> <span id="ethr-val"></span></label>
+    </div>
+    <svg id="ep-svg" viewBox="0 0 1060 170" role="img" aria-label="Mean failure probability per episode by outcome"></svg>
+    <div class="readout" id="ep-readout"></div>
+    <p class="muted" id="ep-src"></p>
+  </section>
+
+  <section class="card">
+    <h2>3. Step-level operating points on the test split</h2>
+    <p class="muted">Precision, recall and alarm rate for the failure head at the three thresholds saved in the repo.
+      Per-step predictions were not saved, so other thresholds cannot be computed here.
+      These AUCs come from a post-hoc replay on a larger merged pool and differ from the training-run AUCs above
+      (OpenVLA: <span id="auc-diff"></span>).</p>
+    <div class="controls"><label>Threshold <select id="op-thr"></select></label></div>
+    <table id="op-table"></table>
+    <p class="muted" id="op-src"></p>
+  </section>
+
+  <section class="card">
+    <h2>4. Closed-loop task success by controller</h2>
+    <p class="muted">Every evaluation episode in the paper pool, summed per task. None of the probe-based controllers moves success far from the vanilla policy, and the
+      random-direction control does about as well as the learned correction.</p>
+    <div class="controls"><label>Policy <select id="arch"></select></label></div>
+    <div class="legend" id="cl-legend"></div>
+    <svg id="cl-svg" viewBox="0 0 1060 300" role="img" aria-label="Task success by controller per task"></svg>
+    <table id="cl-table"></table>
+    <p class="muted" id="cl-src"></p>
+  </section>
+
+  <section class="card">
+    <h2>What this page cannot show</h2>
+    <p class="muted">The rollout pickles with per-step hidden states, the probe weights and camera frames are not in the
+      repository, so the probe cannot be re-run here and no successful episode has a per-step trace. The SO-101 hardware
+      results described in the README have no data files in the repo. Source and limitations:
+      <a href="https://github.com/AnikS22/flare-vla">github.com/AnikS22/flare-vla</a>.</p>
+  </section>
+</main>
+<div class="tip" id="tip"></div>
+</div>
+<script src="demo_data.js"></script>
+<script>
+const D = window.FLARE_DEMO;
+const NS = "http://www.w3.org/2000/svg";
+const $ = id => document.getElementById(id);
+const tip = $("tip");
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function showTip(ev, html) { tip.innerHTML = html; tip.style.display = "block";
+  tip.style.left = (ev.clientX + 14) + "px"; tip.style.top = (ev.clientY + 14) + "px"; }
+function hideTip() { tip.style.display = "none"; }
+const f3 = x => x.toFixed(3), f1 = x => x.toFixed(1);
+
+// header numbers
+const auc = D.probe_auc_from_training;
+$("auc-line").textContent = "Probe test AUC from the saved training summaries (not recomputable here, hidden states are not in the repo): " +
+  Object.entries(auc).map(([k, v]) => `${k} ${f3(v.auc)}`).join(", ") + ".";
+$("ece-ov").textContent = f3(D.operating_points.ece["OpenVLA (4096-d)"]);
+
+// ---------- 1. trace viewer ----------
+const T = D.traces, W = 1060, H = 300, M = {l: 48, r: 16, t: 14, b: 34};
+T.forEach((t, i) => { const o = document.createElement("option"); o.value = i;
+  o.textContent = `${t.name}: ${t.success ? "succeeded" : "failed"}`; $("ep-select").appendChild(o); });
+let cur = 0, step = 0, timer = null;
+function drawTrace() {
+  const t = T[cur], n = t.p_fail.length, thr = +$("thr").value, svg = $("trace-svg");
+  svg.innerHTML = "";
+  const x = i => M.l + (W - M.l - M.r) * i / Math.max(n - 1, 1), y = v => M.t + (H - M.t - M.b) * (1 - v);
+  for (const v of [0, .25, .5, .75, 1]) { el("line", {x1: M.l, x2: W - M.r, y1: y(v), y2: y(v), stroke: "var(--grid)"}, svg);
+    el("text", {x: M.l - 8, y: y(v) + 4, "text-anchor": "end"}, svg).textContent = v.toFixed(2); }
+  const bw = (W - M.l - M.r) / Math.max(n - 1, 1);
+  t.gate.forEach((g, i) => { if (g) el("rect", {x: x(i) - bw / 2, y: M.t, width: bw, height: H - M.t - M.b, fill: "var(--gate)"}, svg); });
+  el("line", {x1: M.l, x2: W - M.r, y1: y(thr), y2: y(thr), stroke: "var(--text-secondary)", "stroke-dasharray": "5 4", "stroke-width": 1.5}, svg);
+  el("path", {d: t.p_fail.map((v, i) => (i ? "L" : "M") + x(i) + " " + y(v)).join(""), fill: "none", stroke: "var(--series-1)", "stroke-width": 2}, svg);
+  const ex = x(Math.min(t.end_step, n - 1));
+  el("line", {x1: ex, x2: ex, y1: M.t, y2: H - M.b, stroke: t.success ? "var(--ok)" : "var(--fail)", "stroke-width": 2}, svg);
+  el("text", {x: ex - 6, y: M.t + 12, "text-anchor": "end"}, svg).textContent = t.success ? "episode succeeded" : `episode failed (step ${t.end_step})`;
+  for (let i = 0; i < n; i += Math.ceil(n / 10)) el("text", {x: x(i), y: H - 12, "text-anchor": "middle"}, svg).textContent = i;
+  el("text", {x: W - M.r, y: H - 12, "text-anchor": "end"}, svg).textContent = "step";
+  el("line", {x1: x(step), x2: x(step), y1: M.t, y2: H - M.b, stroke: "var(--text-primary)", "stroke-width": 1}, svg);
+  el("circle", {cx: x(step), cy: y(t.p_fail[step]), r: 5, fill: "var(--series-1)", stroke: "var(--surface-1)", "stroke-width": 2}, svg);
+  const hit = el("rect", {x: M.l, y: M.t, width: W - M.l - M.r, height: H - M.t - M.b, fill: "transparent"}, svg);
+  hit.addEventListener("mousemove", ev => { const r = svg.getBoundingClientRect();
+    const px = (ev.clientX - r.left) * W / r.width; setStep(Math.round((px - M.l) / bw)); });
+  const p = t.p_fail[step], alarm = p >= thr;
+  $("trace-readout").innerHTML = `<span>step <b>${step}</b> / ${n - 1}</span><span>failure probability <b>${p.toFixed(7)}</b></span>` +
+    `<span>above threshold: <b>${alarm ? "yes" : "no"}</b></span><span>recorded gate: <b>${t.gate[step] ? "fired" : "off"}</b></span>` +
+    (t.ttf ? `<span>predicted time-to-failure <b>${f3(t.ttf[step])}</b></span><span>correction <b>${f1(t.corr_mm[step])} mm</b></span>` : "") +
+    `<span>outcome: <b>${t.success ? "success" : "failure"}</b></span>`;
+  $("thr-val").textContent = thr.toFixed(2);
+  $("trace-src").textContent = `Source: ${t.source}. ${n} steps saved; steps above threshold: ${t.p_fail.filter(v => v >= thr).length}.`;
+}
+function setStep(s) { const n = T[cur].p_fail.length; step = Math.max(0, Math.min(n - 1, s)); $("scrub").value = step; drawTrace(); }
+$("ep-select").onchange = e => { cur = +e.target.value; $("scrub").max = T[cur].p_fail.length - 1; setStep(0); };
+$("scrub").oninput = e => setStep(+e.target.value);
+$("thr").oninput = drawTrace;
+$("play").onclick = () => {
+  if (timer) { clearInterval(timer); timer = null; $("play").textContent = "Play"; return; }
+  $("play").textContent = "Pause";
+  timer = setInterval(() => { if (step >= T[cur].p_fail.length - 1) { $("play").click(); return; } setStep(step + 1); }, 40);
+};
+$("scrub").max = T[0].p_fail.length - 1;
+
+// ---------- 2. episode-level ----------
+const E = D.episodes;
+function drawEp() {
+  const thr = +$("ethr").value, svg = $("ep-svg"), w = 1060, h = 170, l = 150, r = 16;
+  svg.innerHTML = "";
+  const x = v => l + (w - l - r) * v, rows = [["succeeded", true, 50], ["failed", false, 105]];
+  for (const v of [0, .25, .5, .75, 1]) { el("line", {x1: x(v), x2: x(v), y1: 20, y2: 130, stroke: "var(--grid)"}, svg);
+    el("text", {x: x(v), y: 150, "text-anchor": "middle"}, svg).textContent = v.toFixed(2); }
+  el("text", {x: w - r, y: 166, "text-anchor": "end"}, svg).textContent = "mean failure probability over the episode";
+  rows.forEach(([lab, s, yy]) => el("text", {x: l - 12, y: yy + 4, "text-anchor": "end"}, svg).textContent = `episode ${lab}`);
+  el("line", {x1: x(thr), x2: x(thr), y1: 20, y2: 130, stroke: "var(--text-secondary)", "stroke-dasharray": "5 4", "stroke-width": 1.5}, svg);
+  let tp = 0, fp = 0, fn = 0, tn = 0;
+  const seen = {};
+  E.episodes.forEach(e => {
+    const yy = e.success ? 50 : 105, key = (e.success ? "s" : "f") + e.mean_p_fail.toFixed(2);
+    const off = (seen[key] = (seen[key] || 0) + 1) - 1, alarm = e.mean_p_fail >= thr;
+    if (alarm && !e.success) tp++; else if (alarm) fp++; else if (!e.success) fn++; else tn++;
+    const c = el("circle", {cx: x(e.mean_p_fail), cy: yy + (off % 2 ? 1 : -1) * Math.ceil(off / 2) * 12, r: 6,
+      fill: e.success ? "var(--ok)" : "var(--fail)", stroke: "var(--surface-1)", "stroke-width": 2}, svg);
+    c.addEventListener("mousemove", ev => showTip(ev, `Task ${e.task}: ${e.success ? "succeeded" : "failed"} after ${e.steps} steps<br>mean failure probability ${f3(e.mean_p_fail)}<br>alarm at this threshold: ${alarm ? "yes" : "no"}`));
+    c.addEventListener("mouseleave", hideTip);
+  });
+  const prec = tp + fp ? tp / (tp + fp) : NaN, rec = tp + fn ? tp / (tp + fn) : NaN;
+  $("ethr-val").textContent = thr.toFixed(2);
+  $("ep-readout").innerHTML = `<span>failures flagged <b>${tp}</b> of ${tp + fn}</span><span>successes flagged <b>${fp}</b> of ${fp + tn}</span>` +
+    `<span>precision <b>${isNaN(prec) ? "n/a" : prec.toFixed(2)}</b></span><span>recall <b>${isNaN(rec) ? "n/a" : rec.toFixed(2)}</b></span>`;
+  $("ep-src").textContent = `Source: ${E.source} (steering mode; the vanilla run did not log the score). That run's controller used a failure threshold of ${E.fail_threshold_used}.`;
+}
+$("ethr").oninput = drawEp;
+
+// ---------- 3. operating points ----------
+const OP = D.operating_points.thresholds, models = Object.keys(OP);
+["0.50", "0.80", "0.99"].forEach(t => { const o = document.createElement("option"); o.value = t; o.textContent = t; $("op-thr").appendChild(o); });
+function drawOp() {
+  const t = $("op-thr").value;
+  let h = "<tr><th>Policy</th><th>Test AUC (replay)</th><th>Precision</th><th>Recall</th><th>F1</th><th>Accuracy</th><th>Steps flagged</th></tr>";
+  models.forEach(m => { const r = OP[m]["thr_" + t];
+    h += `<tr><td>${m}</td><td>${f3(OP[m].auc)}</td><td>${f3(r.precision)}</td><td>${f3(r.recall)}</td><td>${f3(r.f1)}</td><td>${f3(r.accuracy)}</td><td>${(100 * r.fire_rate).toFixed(1)}%</td></tr>`; });
+  $("op-table").innerHTML = h;
+  $("op-src").textContent = "Source: " + D.operating_points.source + ".";
+}
+$("op-thr").onchange = drawOp;
+$("auc-diff").textContent = `replay ${f3(OP[models[0]].auc)} vs training run ${f3(auc["OpenVLA-7B OFT"].auc)}`;
+
+// ---------- 4. closed loop ----------
+const CL = D.closed_loop.arch, MODES = ["vanilla", "mppi", "steering", "latent_jiggle"];
+const NAMES = {vanilla: "Vanilla policy", mppi: "K-sample search (K=16)", steering: "Single-step gating (FLARE)", latent_jiggle: "Random direction, same gate"};
+const COL = {vanilla: "var(--series-1)", mppi: "var(--series-2)", steering: "var(--series-3)", latent_jiggle: "var(--series-4)"};
+$("cl-legend").innerHTML = MODES.map(m => `<span><span class="sw" style="background:${COL[m]}"></span>${NAMES[m]}</span>`).join("");
+Object.keys(CL).forEach(a => { const o = document.createElement("option"); o.value = a; o.textContent = a; $("arch").appendChild(o); });
+function drawCl() {
+  const A = CL[$("arch").value], svg = $("cl-svg"), w = 1060, h = 300, l = 48, r = 16, t = 14, b = 34;
+  svg.innerHTML = "";
+  const tasks = Object.keys(A.per_task), gw = (w - l - r) / tasks.length, bwid = (gw - 18) / MODES.length;
+  const y = v => t + (h - t - b) * (1 - v / 100);
+  for (const v of [0, 25, 50, 75, 100]) { el("line", {x1: l, x2: w - r, y1: y(v), y2: y(v), stroke: "var(--grid)"}, svg);
+    el("text", {x: l - 8, y: y(v) + 4, "text-anchor": "end"}, svg).textContent = v + "%"; }
+  tasks.forEach((tid, i) => {
+    el("text", {x: l + gw * i + gw / 2, y: h - 12, "text-anchor": "middle"}, svg).textContent = "task " + tid;
+    MODES.forEach((m, j) => {
+      const [s, n] = A.per_task[tid][m]; if (!n) return;
+      const pct = 100 * s / n, x0 = l + gw * i + 9 + j * bwid;
+      const bar = el("rect", {x: x0 + 1, y: y(pct), width: bwid - 2, height: Math.max(y(0) - y(pct), 0), rx: 3, fill: COL[m]}, svg);
+      const hit = el("rect", {x: x0, y: t, width: bwid, height: h - t - b, fill: "transparent"}, svg);
+      hit.addEventListener("mousemove", ev => showTip(ev, `Task ${tid}, ${NAMES[m]}<br>${pct.toFixed(1)}% success (${s}/${n} episodes)`));
+      hit.addEventListener("mouseleave", hideTip);
+    });
+  });
+  let tb = "<tr><th>Controller (all tasks pooled)</th><th>Success %</th><th>95% Wilson CI</th><th>Successes / episodes</th><th>Mean controller time per step</th></tr>";
+  MODES.forEach(m => { const p = A.pooled[m]; if (!p) return;
+    tb += `<tr><td><span class="sw" style="background:${COL[m]}"></span>${NAMES[m]}</td><td>${p.pct.toFixed(2)}</td><td>[${p.ci[0].toFixed(2)}, ${p.ci[1].toFixed(2)}]</td><td>${p.succ} / ${p.eps}</td><td>${p.apply_ms ? p.apply_ms.toFixed(2) + " ms" : "not logged"}</td></tr>`; });
+  $("cl-table").innerHTML = tb;
+  $("cl-src").textContent = `Source: ${D.closed_loop.source} (${A.n_files} run files for this policy, sweep and OOD runs together).`;
+}
+$("arch").onchange = drawCl;
+
+drawTrace(); drawEp(); drawOp(); drawCl();
+</script>
+</body>
+</html>
