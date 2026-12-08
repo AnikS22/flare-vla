@@ -1,166 +1,194 @@
-<div align="center">
-
 # FLARE: Failure-Latent Activation Risk Estimation in Robot Policies
 
-**Anik Sahai, Minghan Wei, Mehrdad Nojoumian, William Hahn**
+Anik Sahai, Minghan Wei, Mehrdad Nojoumian, William Hahn. Florida Atlantic University.
 
-Florida Atlantic University
+Unpublished manuscript, not accepted. It was submitted to IEEE ICTAI 2026 and rejected; an earlier draft,
+formatted for CoRL 2026 under the name PULSE, is the LaTeX in [`paper/`](paper/). The repository was
+formerly called MIST-VLA.
 
-*Unpublished manuscript (not accepted). Submitted to IEEE ICTAI 2026 and rejected; an earlier draft was formatted for CoRL 2026 under the name PULSE.*
-
-[Paper (LaTeX source)](mist-vla/paper/) &nbsp;&middot;&nbsp; [Figures](media/) &nbsp;&middot;&nbsp; [Reproduce](#reproducing-the-numbers) &nbsp;&middot;&nbsp; [Citation](#citation)
+[Demo](https://aniks22.github.io/flare-vla/) (source in [`docs/`](docs/)) ·
+[Project page](https://aniksahai.com/projects/flare) ·
+[Reproduce](#reproduce-the-headline-numbers) ·
+[Limitations](#limitations)
 
 <img src="media/so101_rollouts.png" width="100%" alt="Successful and failed SmolVLA rollouts on an SO-101 arm">
 
-<sub>SmolVLA on an SO-101 arm, task "pick up the red block and put it in the black square". Top: success. Bottom: failure. Overhead and wrist cameras.</sub>
+## What FLARE is
 
-</div>
-
-## TL;DR
-
-A small MLP that reads one hidden-state vector per step from a frozen robot policy predicts task failure at AUC 0.832 on OpenVLA-7B and 0.889 on ACT (LIBERO-Spatial), against about 0.785 / 0.788 for a linear probe, and adds under 1 ms per control step. On a real SO-101 arm running SmolVLA, the same recipe retrained from scratch on 50 episodes reaches AUC 0.73 once the episode-length confound is removed. Using the probe to steer the policy did not work: a random correction direction scored 52.90% success against 51.74% for the learned one. The useful result is a cheap failure monitor, not a controller.
-
-This repository was formerly called MIST-VLA.
-
-## Method
+FLARE attaches a small MLP probe to a frozen robot policy (OpenVLA-7B OFT, ACT, SmolVLA) and reads one
+hidden-state vector per control step to predict whether the episode will fail. The probe adds under 1 ms per
+step on a GPU, and on LIBERO-Spatial it separates failing from succeeding rollouts better than a linear probe
+on the same features. Using the probe to correct the robot's actions did not improve task success; the
+useful part is the cheap failure monitor.
 
 <p align="center"><img src="media/method_overview.png" width="92%" alt="FLARE pipeline"></p>
 
-A forward hook copies one hidden-state vector per step from the frozen policy: the last-token state for OpenVLA-7B (4096-d), the CVAE encoder output for ACT (256-d), and the action-expert layer norm for SmolVLA (720-d). The probe is LayerNorm, then 256 → 128 → 64 with GELU, LayerNorm and dropout 0.3, then three linear heads: a failure logit, time-to-failure, and a 3-d end-effector correction. It has 1.1M parameters on OpenVLA and 108K on ACT, and the same hyperparameters are used for both. Labels come from LIBERO's success predicate. The split is trajectory-disjoint (75/15/10, seed 42).
-
-At deployment the correction is smoothed, clamped to a few millimetres, and applied only when the failure probability and the correction magnitude both pass a threshold. We compare that single-query controller against "K-sample search", which scores K=16 perturbed copies of the hidden state with the same failure head. This is a feature-space search on the probe, not trajectory-space MPPI.
-
-Simulation experiments use the 10 LIBERO-Spatial tasks:
-
-<p align="center"><img src="media/libero_spatial_tasks.png" width="85%" alt="The 10 LIBERO-Spatial tasks"></p>
+A forward hook copies one vector per step: the last-token state for OpenVLA-7B (4096-d), the CVAE encoder
+output for ACT (256-d), the action-expert layer norm for SmolVLA (720-d). The probe
+([`flare/probe.py`](flare/probe.py)) is LayerNorm, then 256 → 128 → 64 with GELU, LayerNorm and dropout 0.3,
+then three linear heads: failure logit, time-to-failure, and a 3-d end-effector correction (1.1M parameters
+for OpenVLA, 108K for ACT). Every step of a failed rollout is labelled 1 and every step of a successful one 0,
+using LIBERO's success predicate. The split is trajectory-disjoint (75/15/10, seed 42). At run time the
+"single-step gating" controller applies the clamped correction when the failure probability and the
+correction size both pass a threshold; "K-sample search" scores K=16 perturbed copies of the hidden state
+with the same head and picks the best.
 
 ## Results
 
-### Failure detection (simulation, LIBERO-Spatial, trajectory-disjoint test set)
+All simulation results are on the 10 LIBERO-Spatial tasks.
 
-| | OpenVLA-7B OFT (4096-d) | ACT (256-d) |
-|---|---|---|
-| Linear probe (L2 logistic regression), AUC | 0.785 | 0.788 |
-| **FLARE MLP, AUC** | **0.832** | **0.889** |
-| Gain over linear probe | +0.047 | +0.101 |
-| Accuracy / F1 at p ≥ 0.5 | 0.773 / 0.881 | 0.793 / 0.821 |
-| Training pool (success / failure trajectories) | 200 / 374 | 499 / 500 |
+### Failure detection (step-level, trajectory-disjoint test split)
 
-The MLP AUCs match `mist-vla/hpc_mirror/checkpoints/eef_correction_mlp/results.json` (0.8317) and `eef_correction_mlp_act_honest/results.json` (0.8895). For reference, SAFE (Gu et al., 2025) reports about 0.79 with linear probes on VLA hidden states, measured on a different setup.
-
-### Controller latency and task success (simulation, pooled over OpenVLA and ACT)
-
-| Controller | Success % [95% Wilson CI] | Episodes | Per-step apply time |
+| | OpenVLA-7B OFT (4096-d) | ACT (256-d) | Source |
 |---|---|---|---|
-| Vanilla policy | 52.05 [51.1, 53.0] | 10,000 | n/a |
-| K-sample search, K=16 | 52.12 [51.1, 53.1] | 10,000 | 5.5 ms |
-| Single-step gating (FLARE) | 51.74 [50.8, 52.7] | 10,000 | 0.9 ms |
-| Random correction direction, same gate ("latent jiggle") | 52.90 [51.9, 53.9] | 9,720 | n/a |
+| FLARE MLP, test AUC | 0.832 | 0.889 | `results/probe_training/eef_correction_mlp/results.json`, `.../eef_correction_mlp_act_honest/results.json` |
+| Accuracy at p ≥ 0.5 | 0.773 | 0.793 | same files |
+| Linear probe (L2 logistic regression), test AUC | 0.785 | 0.788 | hard-coded in `paper/scripts/run_stat_tests.py`; no script or output for it is in the repo |
 
-<p align="center"><img src="media/results.png" width="95%" alt="Detection AUC and closed-loop success with confidence intervals"></p>
+These AUCs are read from the saved training summaries. They cannot be recomputed from this repository,
+because the rollout pickles with per-step hidden states are not in it. A separate post-hoc replay on a larger
+merged rollout pool (`paper/data/safety_head_thresholds.json`) reports AUC 0.925 for OpenVLA and 0.889 for ACT.
 
-<sub>Left: test AUC of the linear probe and the FLARE MLP. Right: pooled task success with 95% Wilson intervals; the dotted line is the vanilla policy. Plotted from the numbers in the tables above.</sub>
+### Closed-loop task success (OpenVLA and ACT pooled)
 
-## Key findings
+Printed by `python -m flare.reproduce` from the 60 evaluation files in `paper/data/`:
 
-**The policy's activations carry a cheap failure signal.** One hidden-state vector per step is enough for an MLP to beat a linear probe by +0.047 AUC on OpenVLA and +0.101 on ACT, with one set of hyperparameters across a 16x gap in feature width.
+| Controller | Success % | 95% Wilson CI | Successes / episodes | Controller time per step |
+|---|---|---|---|---|
+| Vanilla policy | 52.05 | [51.07, 53.03] | 5205 / 10000 | n/a |
+| K-sample search (K=16) | 52.12 | [51.14, 53.10] | 5212 / 10000 | 5.545 ms |
+| Single-step gating (FLARE) | 51.74 | [50.76, 52.72] | 5174 / 10000 | 0.902 ms |
+| Random correction direction, same gate | 52.90 | [51.91, 53.89] | 5142 / 9720 | not logged |
+| Gaussian action noise (σ = 0.05, OpenVLA only) | 53.98 | [52.60, 55.34] | 2742 / 5080 | not logged |
 
-**A single probe query matches K-sample search at a sixth of the cost.** Single-step gating and K=16 search are statistically equivalent on success (TOST at ±2 pp, p = 0.011), and gating is 6.1x faster per step (0.9 ms against 5.5 ms). None of the controllers improves on the vanilla policy, so the gain is in inference cost only.
+- Gating vs K-sample search: −0.38 pp, z-test p = 0.591, equivalent within ±2 pp (TOST p = 0.011).
+  Search costs 6.15x more controller time per step.
+- Gating vs random direction: −1.16 pp, z-test p = 0.103; equivalence within ±2 pp is not shown (TOST p = 0.119).
+- None of the controllers improves on the vanilla policy. The learned correction direction does no better than
+  a random one, so the correction head is not doing useful work.
+- The controller times are means of per-task averages logged on an A100; they cover the probe and controller
+  only, not the policy forward pass.
 
-**Steering did not work.** The correction head was meant to push the arm away from failure. With the learned correction direction swapped for a random unit vector of the same size, success was 52.90% against 51.74% for the learned direction (difference -1.16 pp, z-test p = 0.10, TOST equivalence at ±2 pp fails with p = 0.119). Ungated Gaussian action noise (σ = 0.05, no probe at all) reached 53.98% on the OpenVLA sub-pool (n = 5,080), numerically higher than any probe-based controller. On the real SO-101 arm (50 episodes per condition), task success was 62% for vanilla SmolVLA, 68% for K-sample search and 56% for FLARE gating. None of the pairwise differences is significant (p ≥ 0.22), and at this sample size the study can only resolve differences of about 27 pp. The sim-tuned threshold fired on 68.1% of hardware steps against about 40% in simulation. Our best explanations are that the correction labels (time-matched differences between successful and failed trajectories) do not describe recoverable actions, and that a 3 mm clamp is small next to the 7 to 9 cm errors being corrected. We did not run the experiments that would tell these apart.
+Four complete ACT sweep runs (800 episodes per controller) are in
+`results/eval_runs/act_sweep_not_in_paper_pool/` but were left out of the paper's pool; the repo does not
+record why. `flare.reproduce` also prints the pool with them included: gating 51.75%, search 51.98%, vanilla
+51.97%, random direction 52.71%; gating vs random −0.96 pp (TOST p = 0.064). The conclusions do not change.
 
-**Detection transfers to hardware as a recipe, not as weights.** The probe recipe was retrained from scratch on 50 vanilla SO-101 episodes (31 success, 19 failure); no weights were transferred from simulation. The full-pool episode AUC of 0.981 is mostly an episode-length artifact: failures run to the 30 s timeout, and duration alone separates the classes at AUC 0.993. Reading only the first action chunk under leave-one-episode-out cross-validation, which removes the duration signal, the probe reaches AUC 0.73, while a non-learned Mahalanobis OOD detector on the same features scores 0.54. The probe adds 0.178 ms per step on an RTX 6000 Ada; K=16 search would need 16 SmolVLA forward passes, about 3,057 ms per step, so it cannot run in a 10 Hz loop.
+### Real robot (SO-101 + SmolVLA)
 
-## Install
+The README of the submitted version reported a hardware study (50 episodes per controller, probe retrained
+from scratch on 50 episodes, AUC 0.73 on the first action chunk under leave-one-episode-out). The collection
+and probe-training code is in [`scripts/so101/`](scripts/so101/), but the episode data, labels and the
+duration-controlled and Mahalanobis analyses are not in this repository, so those numbers cannot be checked
+here. The LaTeX in `paper/` predates the hardware study and still shows it as a placeholder.
 
-Python 3.10, one CUDA GPU for rollouts and training (paper runs used A100 40 GB).
+## Reproduce the headline numbers
+
+CPU only, under a second, no GPU or simulator needed:
 
 ```bash
-git clone https://github.com/AnikS22/flare-vla.git
-cd flare-vla/mist-vla
-pip install -r requirements.txt
+git clone https://github.com/AnikS22/flare-vla.git && cd flare-vla
+pip install -e ".[test]"            # numpy, scipy, scikit-learn, torch, pytest
+python -m flare.reproduce           # prints the closed-loop table above and the saved probe AUCs
+python -m pytest -q                 # 10 tests
+python scripts/export_demo_data.py  # rebuilds docs/demo_data.js
+```
 
-# external dependencies are cloned next to the repo and are gitignored
+The paper's own table and statistics scripts also run on CPU from the same files:
+
+```bash
+cd paper/scripts && python run_stat_tests.py && python generate_tables.py
+```
+
+They regenerate the same numbers. Note that the committed `paper/tables/tab_final_pooled_results.tex` was
+edited by hand after generation (layout only), and that the committed Holm-adjusted p-values were produced
+before a bug fix in `flare/stats.py` (see Limitations).
+
+Recomputing the probe AUCs or the closed-loop runs needs the full GPU pipeline: Python 3.10, one CUDA GPU
+(the paper used A100 40 GB), `pip install -r requirements.txt`, and LIBERO and openvla-oft installed from
+source next to the repo:
+
+```bash
 git clone https://github.com/Lifelong-Robot-Learning/LIBERO.git ../LIBERO && pip install -e ../LIBERO
 git clone https://github.com/moojink/openvla-oft.git ../openvla-oft && pip install -e ../openvla-oft
-```
 
-The SO-101 track needs LeRobot 0.4.2; see `mist-vla/scripts/so101/README.md`.
-
-## Reproducing the numbers
-
-Pooled success, CIs and statistical tests (CPU only, from the committed eval JSONs in `mist-vla/paper/data/`):
-
-```bash
-cd mist-vla/paper/scripts
-python3 run_stat_tests.py     # writes STAT_TESTS_REPORT.md and tab_stat_tests.tex
-python3 generate_tables.py    # writes tab_final_pooled_results.tex (52.05 / 52.12 / 51.74 / 52.90, 6.15x)
-```
-
-Probe AUC (needs rollouts, which are not in the repo). From `mist-vla/`:
-
-```bash
-# 1. OpenVLA-OFT rollouts with hidden states
-python scripts/collect_failure_data_oft_eval.py \
-    --env libero_spatial \
+# OpenVLA-OFT rollouts with hidden states
+python scripts/collect_failure_data_oft_eval.py --env libero_spatial \
     --model-name moojink/openvla-7b-oft-finetuned-libero-spatial \
     --n_success 20 --n_failure 40 --max-attempts-per-task 20 \
     --save_dir research_data/rollouts/openvla_spatial_seed0 --seed 0
 
-# 2. Train the probe; test AUC is test_results.fail_auc in checkpoints/eef_correction_mlp/results.json
+# Probe training; the test AUC is test_results.fail_auc in <save-dir>/results.json
 python scripts/train_eef_correction_mlp.py \
     --success-data research_data/rollouts/openvla_spatial_seed0/success_rollouts.pkl \
     --failure-data research_data/rollouts/openvla_spatial_seed0/failure_rollouts.pkl \
-    --epochs 80 --lr 5e-4 --batch-size 256 \
-    --input-noise 0.01 --corr-mag-penalty 0.1 --seed 42 \
-    --save-dir checkpoints/eef_correction_mlp
-
-# ACT: collect with scripts/hpc/collect_act_data.slurm, then train with --subsample-chunks
-python scripts/train_eef_correction_mlp.py \
-    --success-data data/multi_model/act_spatial/success_rollouts.pkl \
-    --failure-data data/multi_model/act_spatial/failure_rollouts.pkl \
-    --epochs 80 --lr 5e-4 --batch-size 256 \
-    --input-noise 0.01 --corr-mag-penalty 0.1 --subsample-chunks --seed 42 \
-    --save-dir checkpoints/eef_correction_mlp_act_honest
+    --epochs 80 --lr 5e-4 --batch-size 256 --input-noise 0.01 --corr-mag-penalty 0.1 \
+    --seed 42 --save-dir checkpoints/eef_correction_mlp
 ```
 
-`--subsample-chunks` keeps one feature vector per 8-step ACT action chunk, so repeated features do not inflate the ACT metrics. The paper's OpenVLA pool is the 200 success / 374 failure set indexed in `research_data/DATA_INDEX.csv`; the collection caps per task were not recorded, so the counts above are the script defaults. The saved `results.json` files also do not record which rollout files they were trained on.
-
-The closed-loop sweeps were run with `scripts/hpc/eval_paper_table.slurm` (OpenVLA, `eval_tuning.py`) and `scripts/hpc/eval_act_steering.slurm` (ACT, `eval_act_steering.py`), launched over the hyperparameter grid by `scripts/hpc/submit_shared_steering_sweep.py`. The SLURM files contain absolute paths from our cluster and need editing before use.
-
-## Data and checkpoints
-
-Rollout pickles (hidden states per step) and probe weights are too large for git and are not public. The repo keeps the training `results.json` for every probe and the per-run evaluation JSONs used in the paper tables. The hardware analysis scripts for the duration-controlled and Mahalanobis comparisons are not yet in this repository.
+For ACT, train the policy with `scripts/train_act_libero.py`, collect with `scripts/collect_baseline_data.py`
+(`scripts/hpc/collect_act_data.slurm`) and add `--subsample-chunks` when training the probe so each 8-step
+action chunk contributes one feature vector. Closed-loop sweeps: `scripts/eval_tuning.py` (OpenVLA) and
+`scripts/eval_act_steering.py` (ACT), launched by `scripts/hpc/submit_shared_steering_sweep.py`. The SLURM
+files contain absolute paths from our cluster. The paper's OpenVLA pool (200 success / 374 failure
+trajectories) is indexed in `research_data/DATA_INDEX.csv`; the per-task collection caps were not recorded and
+the saved `results.json` files do not record which rollout files they were trained on.
 
 ## Repository layout
 
 ```
-media/                         README figures (rollout strip, method figure, LIBERO tasks, results plot)
-mist-vla/
-  scripts/
-    collect_failure_data_oft_eval.py   OpenVLA-OFT LIBERO rollouts with hidden-state logging
-    collect_baseline_data.py           ACT / Diffusion Policy rollouts with hidden-state logging
-    train_eef_correction_mlp.py        probe training; writes results.json with test AUCs
-    eval_tuning.py                     OpenVLA closed-loop controllers (vanilla, K-sample, gating, jiggle, noise)
-    eval_act_steering.py               ACT closed-loop controllers
-    platt_calibrate_failure_head.py    post-hoc calibration
-    so101/                             SO-101 + SmolVLA pipeline (record, fine-tune, collect, train probe)
-    hpc/                               SLURM jobs used for the paper runs
-    (yahboom_*, arm_server_*, jetson_*: robot bring-up scripts, not used in the paper)
-  src/                         hooks, policy wrappers, evaluation helpers
-  hpc_mirror/                  results.json files and eval outputs synced from the cluster
-  research_data/               small result JSONs and data indexes (rollout pickles are not in git)
-  paper/                       LaTeX (CoRL-format PULSE draft), tables, figures, frozen eval JSONs,
-                               stats scripts, REPRO.md, CLAIM_EVIDENCE_MAP.md
+flare/                 the method: probe model, labels, train/eval loops (probe.py), hidden-state hooks,
+                       collision detection, statistics, reproduce.py
+scripts/               pipelines that produced the saved results: rollout collection, ACT policy training,
+                       probe training, closed-loop evaluation, calibration, figure rendering,
+                       export_demo_data.py; hpc/ SLURM jobs; so101/ hardware pipeline
+results/
+  probe_training/      results.json from every probe training run (including early variants and
+                       the all-suites probe at AUC 0.37 that is not in the paper)
+  eval_runs/           eval outputs not used in the paper tables: 4 ACT sweep runs left out of the pool,
+                       tuning sweeps, early closed-loop studies, SLURM job lists
+  demo_traces/         the only saved per-step probe traces (3 failed episodes) and a 10-episode run
+research_data/         rollout index (DATA_INDEX.csv/json) and metadata; the rollout pickles are not in git
+paper/                 LaTeX (CoRL-format PULSE draft), data/ (frozen eval JSONs behind the tables),
+                       tables/, figures/, scripts/ (stats and tables), audit and protocol notes
+docs/                  demo page (static HTML/JS) and its exported data
+tests/                 pytest suite
+configs/               OOD task-map example used by the eval scripts
+media/                 README figures
 ```
+
+## Demo
+
+[aniks22.github.io/flare-vla](https://aniks22.github.io/flare-vla/), or open `docs/index.html` locally. It shows
+only saved data: the three per-step probe traces in the repo (scrub through time against a threshold), the
+episode-level scores of one 10-episode run, the saved step-level operating points, and per-task closed-loop
+success by controller. The repo has no per-step trace for a successful episode and no camera frames tied to
+the traces, so the page cannot show the probe warning ahead of a failure.
 
 ## Limitations
 
-- All simulation results are on one benchmark (LIBERO-Spatial, 10 tasks). The hardware study has one task, one fixed block position and 50 episodes per condition.
-- The time-to-failure head mostly tracks elapsed time: LIBERO failures run to the fixed 300-step limit, and a raw step-index regressor matches it. We report it as a diagnostic only. The paper did not run a matching step-index baseline for the simulation failure head.
-- Probes do not transfer across policies. A linear probe trained on ACT scores AUC 0.27 on OpenVLA, and 0.42 the other way round. A single OpenVLA probe trained on all LIBERO suites pooled scored 0.37 test AUC (`hpc_mirror/checkpoints/eef_correction_mlp_allsuites/results.json`) and is not part of the paper.
-- Raw OpenVLA probabilities are overconfident (ECE 0.22). Platt scaling on the logits takes test-fold ECE from 0.16 to 0.07.
-- We compared against a linear probe and a Mahalanobis detector, not against SAFE, FIPER or FAIL-Detect run on our rollouts.
+- The paper was not accepted.
+- The probe AUCs cannot be reproduced from this repository: hidden-state rollouts and probe weights are not
+  included. The linear-probe baseline AUCs (0.785, 0.788) behind the claimed +0.047 / +0.101 gain are constants
+  in `paper/scripts/run_stat_tests.py`; the script it cites (`scripts/eval_safety_head_baselines.py`) is not in
+  the repository or its history.
+- Labels are trajectory-level outcomes copied to every step, so a step-level AUC partly measures whether a step
+  belongs to a failing trajectory, not whether failure is imminent. The saved traces sit at a failure
+  probability of about 1.0 from the first step. The time-to-failure head mostly tracks elapsed time (LIBERO
+  failures run to the step limit), and no matching step-index baseline was run for the failure head.
+- Raw OpenVLA probabilities are overconfident (ECE 0.22 in `paper/data/calibration_diagnostics.json`); Platt
+  scaling brings test ECE from 0.16 to 0.07 (`paper/data/platt_calibration.json`).
+- Steering does not work: no probe-based controller beats the vanilla policy, and a random correction
+  direction does as well as the learned one.
+- All simulation results are on one benchmark (LIBERO-Spatial, 10 tasks). Probes do not transfer across
+  policies (ACT → OpenVLA linear-probe AUC 0.27 in `paper/data/cross_model_transfer_v3_results.json`), and a
+  probe trained on all LIBERO suites pooled reached 0.37 test AUC.
+- Baselines are a linear probe and a Mahalanobis detector; SAFE, FIPER and FAIL-Detect were not run on these
+  rollouts.
+- The SO-101 hardware numbers have no data in the repo (see above).
+- `holm_adjusted_pvalues` had a bug that set every adjusted p-value to the largest one; it is fixed in
+  `flare/stats.py`. The committed paper tables were generated before the fix; the only change is steering vs
+  latent jiggle, Holm p 1.0 → 0.718, and no contrast becomes significant.
 
 ## Citation
 
@@ -174,10 +202,7 @@ mist-vla/
 }
 ```
 
-## Acknowledgments
+## Acknowledgments and license
 
-This work was done at Florida Atlantic University. Simulation experiments used about 2,000 A100 GPU-hours on a university HPC cluster. It builds on LIBERO, OpenVLA-OFT, ACT, SmolVLA and LeRobot.
-
-## License
-
-MIT, see [LICENSE](LICENSE).
+Done at Florida Atlantic University; simulation used about 2,000 A100 GPU-hours on a university cluster. Builds
+on LIBERO, OpenVLA-OFT, ACT, SmolVLA and LeRobot. MIT license, see [LICENSE](LICENSE).

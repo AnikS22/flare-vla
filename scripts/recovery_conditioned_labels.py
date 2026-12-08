@@ -30,7 +30,6 @@ import argparse
 import pickle
 import sys
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 
@@ -40,7 +39,6 @@ sys.path.insert(0, str(REPO))
 from flare.probe import (  # noqa: E402
     compute_eef_corrections,
     compute_recovery_corrections,
-    get_eef_trajectory,
     match_failure_to_success,
 )
 

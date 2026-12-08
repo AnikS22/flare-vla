@@ -8,7 +8,7 @@ It distinguishes between:
 """
 
 import numpy as np
-from typing import Tuple, Optional, List, Dict
+from typing import Tuple, Optional, Dict
 
 
 class CollisionDetector:
@@ -97,7 +97,7 @@ class CollisionDetector:
             try:
                 geom1_name = sim.model.geom_id2name(contact.geom1)
                 geom2_name = sim.model.geom_id2name(contact.geom2)
-            except:
+            except Exception:
                 # Some geoms may not have names
                 continue
 
@@ -265,12 +265,12 @@ class CollisionDetector:
             eef_site_id = sim.model.site_name2id('grip_site')
             return sim.data.site_xpos[eef_site_id].copy()
 
-        except:
+        except Exception:
             # Fallback: use last robot link position
             try:
                 body_id = sim.model.body_name2id('robot0_link7')
                 return sim.data.body_xpos[body_id].copy()
-            except:
+            except Exception:
                 # Last resort: return origin
                 return np.array([0.0, 0.0, 0.0])
 
