@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flare"
+version = "0.1.0"
+description = "FLARE: failure-risk probes on frozen robot-policy hidden states"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Anik Sahai" }]
+requires-python = ">=3.10"
+# Enough for the probe, the statistics, `python -m flare.reproduce` and the tests.
+# Rollout collection and closed-loop evaluation need requirements.txt plus LIBERO / openvla-oft.
+dependencies = ["numpy", "scipy", "scikit-learn", "torch"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["flare"]

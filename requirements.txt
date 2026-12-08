@@ -1,0 +1,24 @@
+# Full GPU pipeline (rollout collection, probe training, closed-loop evaluation).
+# The CPU-only parts (flare package, python -m flare.reproduce, tests) need only
+# what pyproject.toml lists: numpy, scipy, scikit-learn, torch.
+# Pins are the versions used on the cluster for the OpenVLA-OFT runs.
+torch==2.2.0
+torchvision==0.17.0
+transformers==4.40.1
+tokenizers==0.19.1
+timm==0.9.10        # used by openvla-oft
+flash-attn==2.5.5   # used by openvla-oft
+
+numpy
+scipy>=1.9.0
+scikit-learn
+h5py
+imageio
+pillow
+matplotlib
+
+# Simulation: LIBERO (installed from source, see README) pulls in robosuite and mujoco.
+# External repos installed from source: LIBERO, openvla-oft (provides `experiments`, `prismatic`).
+# Optional: diffusers (Diffusion Policy baseline), lerobot==0.4.2 (SO-101 track).
+
+pytest

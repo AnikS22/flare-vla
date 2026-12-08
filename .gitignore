@@ -17,3 +17,29 @@ claude.md
 .claude/
 *.zip
 mist-vla/archive/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# OS
+.DS_Store
+
+# Large data and weights (not in git)
+*.pkl
+*.pt
+*.mp4
+logs/
+
+# Paper build artifacts
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/main.pdf
+paper/main_submission.pdf
