@@ -127,11 +127,12 @@ def holm_adjusted_pvalues(p_values: Sequence[float]) -> List[float]:
     order = np.argsort(p)
     sorted_p = p[order]
     adj_sorted = np.zeros(m)
+    # Holm: adj_(i) = min(1, max_{j<=i} (m - j) * p_(j)). The running max already
+    # makes the sequence monotone. (An earlier version also propagated the max
+    # downwards, which set every adjusted p-value to the largest one.)
     for i in range(m):
         factors = [(m - j) * sorted_p[j] for j in range(i + 1)]
         adj_sorted[i] = min(1.0, max(factors))
-    for i in range(m - 2, -1, -1):
-        adj_sorted[i] = max(adj_sorted[i], adj_sorted[i + 1])
     out = np.zeros(m)
     out[order] = adj_sorted
     return out.tolist()
